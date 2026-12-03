@@ -210,14 +210,21 @@ private func detachedInfo(
 }
 
 private func isInsideRepository(_ package: URL) -> Bool {
-    var directory = package.standardizedFileURL
-    while true {
-        if FileManager.default.fileExists(atPath: directory.appendingPathComponent(".git").path) {
-            return true
-        }
-        let parent = directory.deletingLastPathComponent()
-        guard parent.path != directory.path else { return false }
-        directory = parent
+    directoryAndAncestors(of: package).contains {
+        FileManager.default.fileExists(atPath: $0.appendingPathComponent(".git").path)
+    }
+}
+
+/// Returns `directory` and each of its parents, closest first, ending at the root.
+///
+/// The list is built from path components rather than by repeating
+/// `deletingLastPathComponent()` until the path stops changing: some Foundation
+/// versions keep producing a new path above the root, which never ends.
+func directoryAndAncestors(of directory: URL) -> [URL] {
+    let components = directory.standardizedFileURL.pathComponents
+    guard !components.isEmpty else { return [directory] }
+    return stride(from: components.count, through: 1, by: -1).map {
+        URL(fileURLWithPath: NSString.path(withComponents: Array(components.prefix($0))), isDirectory: true)
     }
 }
 

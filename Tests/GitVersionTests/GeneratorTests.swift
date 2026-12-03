@@ -77,6 +77,68 @@ private func coreVersion(_ info: RepositoryInfo) -> String {
     return "\(version.major).\(version.minor).\(version.patch)" + (version.label.map { "-\($0)" } ?? "")
 }
 
+// MARK: - Git commands
+
+/// Blocks more concurrency-pool threads than the machine has cores, each
+/// waiting on Git. Draining stderr on a Dispatch queue deadlocked here on macOS.
+@Test func gitCommandsDoNotDeadlockWhenRunConcurrently() async throws {
+    let git = try GitCommand(environment: baseEnvironment)
+    let directory = FileManager.default.temporaryDirectory
+    let count = ProcessInfo.processInfo.activeProcessorCount * 4
+
+    let statuses = try await withThrowingTaskGroup(of: Int32.self) { group in
+        for _ in 0..<count {
+            group.addTask { try git.run(["--version"], in: directory).status }
+        }
+        return try await group.reduce(into: []) { $0.append($1) }
+    }
+
+    #expect(statuses.count == count)
+    #expect(statuses.allSatisfy { $0 == 0 })
+}
+
+/// Walking up by `deletingLastPathComponent()` never reached a fixed point on
+/// some Foundation versions, so a package outside a repository looped forever.
+@Test func ancestorsEndAtTheRoot() {
+    let paths = directoryAndAncestors(of: URL(fileURLWithPath: "/a/b/../c", isDirectory: true)).map(\.path)
+    #expect(paths == ["/a/c", "/a", "/"])
+    #expect(directoryAndAncestors(of: URL(fileURLWithPath: "/", isDirectory: true)).map(\.path) == ["/"])
+}
+
+#if os(macOS)
+/// A swift.org toolchain sets `DEVELOPER_DIR` to its `.xctoolchain`, which
+/// made Apple's `/usr/bin/git` shim fail with "missing xcrun".
+@Test func ignoresDeveloperDirectoryWithoutXcrun() throws {
+    let toolchain = FileManager.default.temporaryDirectory
+        .appendingPathComponent("GitVersionTests-\(UUID().uuidString).xctoolchain", isDirectory: true)
+    try FileManager.default.createDirectory(at: toolchain, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: toolchain) }
+
+    let environment = baseEnvironment.merging(["DEVELOPER_DIR": toolchain.path]) { _, new in new }
+    #expect(GitCommand.withoutUnusableDeveloperDirectory(environment)["DEVELOPER_DIR"] == nil)
+
+    let git = try GitCommand(environment: environment)
+    let result = try git.run(["--version"], in: FileManager.default.temporaryDirectory)
+    #expect(result.status == 0, "\(result.errorOutput)")
+}
+
+@Test func keepsUsableDeveloperDirectory() throws {
+    let developer = FileManager.default.temporaryDirectory
+        .appendingPathComponent("GitVersionTests-\(UUID().uuidString)", isDirectory: true)
+    let xcrun = developer.appendingPathComponent("usr/bin/xcrun")
+    try FileManager.default.createDirectory(
+        at: xcrun.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+    )
+    defer { try? FileManager.default.removeItem(at: developer) }
+    try "#!/bin/sh\n".write(to: xcrun, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: xcrun.path)
+
+    let environment = ["DEVELOPER_DIR": developer.path]
+    #expect(GitCommand.withoutUnusableDeveloperDirectory(environment)["DEVELOPER_DIR"] == developer.path)
+}
+#endif
+
 // MARK: - Version parsing
 
 @Test(arguments: [

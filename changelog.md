@@ -1,5 +1,20 @@
 # GitVersion Changelog
 
+## 0.3.3
+
+- **Swift.org toolchains on macOS can run Git again.** SwiftPM from a swift.org
+  toolchain (including one installed with swiftly) points `DEVELOPER_DIR` at the
+  `.xctoolchain`, which has no `xcrun`, so Apple's `/usr/bin/git` refused to run
+  and the build failed. GitVersion now leaves that `DEVELOPER_DIR` out of Git's
+  environment; a usable one is kept.
+- **Packages outside a repository no longer hang the build.** Looking for `.git`
+  in parent directories could loop forever on some Foundation versions, using
+  memory until the system ran low. Both the plugin and the generator now stop
+  at the filesystem root.
+- **Concurrent Git calls no longer deadlock.** Reading Git's error output used a
+  Dispatch queue that macOS could leave without a thread when callers block the
+  Swift concurrency pool, as parallel tests do. It now reads on its own thread.
+
 ## 0.3.2
 
 - **`GITVERSION_IGNORE_TAG_VERSION` skips tags**, so the version file alone sets

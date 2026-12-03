@@ -35,9 +35,27 @@ struct GitCommand {
         }
 
         self.executable = executable
-        self.environment = environment
+        self.environment = Self.withoutUnusableDeveloperDirectory(environment)
             .filter { !Self.repositoryOverrides.contains($0.key) }
             .merging(["GIT_LITERAL_PATHSPECS": "1", "GIT_OPTIONAL_LOCKS": "0"]) { _, new in new }
+    }
+
+    /// Removes a `DEVELOPER_DIR` that Apple's `/usr/bin/git` shim cannot use.
+    ///
+    /// SwiftPM from a swift.org toolchain (installed directly or through swiftly)
+    /// points `DEVELOPER_DIR` at the `.xctoolchain`, which has no `xcrun`. The
+    /// shim then refuses to run Git, so the variable is dropped and the shim
+    /// falls back to the `xcode-select` developer directory. A usable value is kept.
+    static func withoutUnusableDeveloperDirectory(_ environment: [String: String]) -> [String: String] {
+        #if os(macOS)
+        guard let developerDirectory = environment["DEVELOPER_DIR"] else { return environment }
+        let xcrun = URL(fileURLWithPath: developerDirectory, isDirectory: true)
+            .appendingPathComponent("usr/bin/xcrun")
+        guard !FileManager.default.isExecutableFile(atPath: xcrun.path) else { return environment }
+        return environment.filter { $0.key != "DEVELOPER_DIR" }
+        #else
+        return environment
+        #endif
     }
 
     /// Runs Git and returns its exit status and separated output streams.
@@ -103,20 +121,26 @@ struct GitCommand {
     }
 }
 
+/// Reads a stream to its end on a dedicated thread.
+///
+/// A `Thread` is used rather than a Dispatch queue: when callers block the
+/// Swift concurrency pool (parallel tests, for example), macOS does not give
+/// the global queues a new thread, so a queued read never starts and `wait()`
+/// deadlocks.
 private final class BackgroundRead: @unchecked Sendable {
-    private let group = DispatchGroup()
+    private let finished = DispatchSemaphore(value: 0)
     private var data = Data()
 
     init(of handle: FileHandle) {
-        group.enter()
-        DispatchQueue.global().async {
-            self.data = handle.readDataToEndOfFile()
-            self.group.leave()
+        let thread = Thread { [self] in
+            data = handle.readDataToEndOfFile()
+            finished.signal()
         }
+        thread.start()
     }
 
     func wait() -> Data {
-        group.wait()
+        finished.wait()
         return data
     }
 }

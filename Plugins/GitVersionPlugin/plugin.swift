@@ -28,19 +28,22 @@ struct GitVersionPlugin: BuildToolPlugin {
     private func metadataInputs(forPackageAt packagePath: String) -> [Path] {
         let package = URL(fileURLWithPath: packagePath, isDirectory: true).standardizedFileURL
         var searched: [URL] = []
-        var directory = package
         var inputs: [URL]?
 
-        while inputs == nil {
+        // Parents come from path components, not repeated `deletingLastPathComponent()`,
+        // which some Foundation versions never stop at the root. Keep in step with
+        // `directoryAndAncestors(of:)` in the generator.
+        let components = package.pathComponents
+        for depth in stride(from: components.count, through: 1, by: -1) {
+            let directory = URL(
+                fileURLWithPath: NSString.path(withComponents: Array(components.prefix(depth))),
+                isDirectory: true
+            )
             searched.append(directory)
             if let gitDirectory = gitDirectory(in: directory) {
                 inputs = gitStateFiles(gitDirectory: gitDirectory)
-            }
-            let parent = directory.deletingLastPathComponent()
-            if parent.path == directory.path {
                 break
             }
-            directory = parent
         }
 
         // Inside a repository the closest version file up to its root is used.
